@@ -8,7 +8,7 @@ from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from docx import Document
 
 # ================================
-# SIMPLE SENTENCE SEGMENTATION
+# SENTENCE SEGMENTATION
 # ================================
 def split_sentences(text):
     sentences = re.split(r'(?<=[.!?]) +', text)
@@ -57,6 +57,31 @@ def load_models():
 
     return embed_model, tokenizer, translator
 
+# ================================
+# BATCH TRANSLATION FUNCTION
+# ================================
+def batch_translate(sentences, tokenizer, translator, target_lang):
+
+    tokenizer.src_lang = "eng_Latn"
+
+    encoded = tokenizer(
+        sentences,
+        return_tensors="pt",
+        padding=True,
+        truncation=True
+    )
+
+    generated = translator.generate(
+        **encoded,
+        forced_bos_token_id=tokenizer.convert_tokens_to_ids(target_lang)
+    )
+
+    translations = tokenizer.batch_decode(
+        generated,
+        skip_special_tokens=True
+    )
+
+    return translations
 
 # ================================
 # MAIN PROCESS
@@ -77,7 +102,6 @@ if uploaded_file and query:
 
     embed_model, tokenizer, translator = load_models()
 
-    # Save uploaded file
     with open("temp.pdf","wb") as f:
         f.write(uploaded_file.read())
 
@@ -96,10 +120,10 @@ if uploaded_file and query:
 
     progress = st.progress(0)
 
+    results_container = st.container()
+
     total_blocks = len(blocks)
     current_block = 0
-
-    results_container = st.container()
 
     for block in blocks:
 
@@ -111,33 +135,34 @@ if uploaded_file and query:
 
         sentences = split_sentences(block)
 
+        # ================================
+        # BATCH TRANSLATION
+        # ================================
+        translations = batch_translate(
+            sentences,
+            tokenizer,
+            translator,
+            target_lang
+        )
+
+        # ================================
+        # BATCH EMBEDDINGS
+        # ================================
+        source_embeddings = embed_model.encode(sentences)
+        translated_embeddings = embed_model.encode(translations)
+
         translated_block = ""
 
-        for sent in sentences:
+        for sent, translation, emb1, emb2 in zip(
+            sentences,
+            translations,
+            source_embeddings,
+            translated_embeddings
+        ):
 
             segment_count += 1
 
-            tokenizer.src_lang = "eng_Latn"
-
-            encoded = tokenizer(sent, return_tensors="pt")
-
-            generated = translator.generate(
-                **encoded,
-                forced_bos_token_id=tokenizer.convert_tokens_to_ids(target_lang)
-            )
-
-            translation = tokenizer.decode(
-                generated[0], skip_special_tokens=True
-            )
-
-            # ======================
-            # QUALITY ESTIMATION
-            # ======================
-            emb1 = embed_model.encode([sent])
-            emb2 = embed_model.encode([translation])
-
-            qe = cosine_similarity(emb1, emb2)[0][0]
-
+            qe = cosine_similarity([emb1],[emb2])[0][0]
             qe_scores.append(qe)
 
             translated_block += translation + " "
@@ -156,6 +181,7 @@ if uploaded_file and query:
     st.success("✅ Translation Completed")
 
     with open("translated_output.docx","rb") as file:
+
         st.download_button(
             label="📥 Download Translated Document",
             data=file,
