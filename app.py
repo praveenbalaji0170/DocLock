@@ -1,20 +1,18 @@
 import streamlit as st
 import fitz
-import nltk
 import numpy as np
-from nltk.tokenize import sent_tokenize
+import re
 from sklearn.metrics.pairwise import cosine_similarity
 from sentence_transformers import SentenceTransformer
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from docx import Document
 
 # ================================
-# NLTK FIX FOR STREAMLIT CLOUD
+# SIMPLE SENTENCE SEGMENTATION
 # ================================
-try:
-    nltk.data.find("tokenizers/punkt")
-except LookupError:
-    nltk.download("punkt")
+def split_sentences(text):
+    sentences = re.split(r'(?<=[.!?]) +', text)
+    return [s.strip() for s in sentences if s.strip()]
 
 # ================================
 # STREAMLIT UI
@@ -46,15 +44,19 @@ LANGUAGE_ROUTER = {
 # ================================
 @st.cache_resource
 def load_models():
+
     embed_model = SentenceTransformer("all-MiniLM-L6-v2")
 
     tokenizer = AutoTokenizer.from_pretrained(
-        "facebook/nllb-200-distilled-600M")
+        "facebook/nllb-200-distilled-600M"
+    )
 
     translator = AutoModelForSeq2SeqLM.from_pretrained(
-        "facebook/nllb-200-distilled-600M")
+        "facebook/nllb-200-distilled-600M"
+    )
 
     return embed_model, tokenizer, translator
+
 
 # ================================
 # MAIN PROCESS
@@ -75,7 +77,7 @@ if uploaded_file and query:
 
     embed_model, tokenizer, translator = load_models()
 
-    # save uploaded file
+    # Save uploaded file
     with open("temp.pdf","wb") as f:
         f.write(uploaded_file.read())
 
@@ -94,10 +96,10 @@ if uploaded_file and query:
 
     progress = st.progress(0)
 
-    results_container = st.container()
-
     total_blocks = len(blocks)
     current_block = 0
+
+    results_container = st.container()
 
     for block in blocks:
 
@@ -107,7 +109,7 @@ if uploaded_file and query:
         if not block:
             continue
 
-        sentences = sent_tokenize(block)
+        sentences = split_sentences(block)
 
         translated_block = ""
 
@@ -125,11 +127,12 @@ if uploaded_file and query:
             )
 
             translation = tokenizer.decode(
-                generated[0], skip_special_tokens=True)
+                generated[0], skip_special_tokens=True
+            )
 
-            # =====================
-            # QE SCORE
-            # =====================
+            # ======================
+            # QUALITY ESTIMATION
+            # ======================
             emb1 = embed_model.encode([sent])
             emb2 = embed_model.encode([translation])
 
@@ -139,9 +142,8 @@ if uploaded_file and query:
 
             translated_block += translation + " "
 
-            # show translation logs
             with results_container:
-                st.write("**Segment:**", segment_count)
+                st.write("Segment:", segment_count)
                 st.write("Source:", sent)
                 st.write("Translation:", translation)
                 st.write("QE Score:", round(qe,3))
@@ -153,20 +155,13 @@ if uploaded_file and query:
 
     st.success("✅ Translation Completed")
 
-    # ================================
-    # DOWNLOAD BUTTON
-    # ================================
     with open("translated_output.docx","rb") as file:
-
         st.download_button(
             label="📥 Download Translated Document",
             data=file,
             file_name="translated_output.docx"
         )
 
-    # ================================
-    # SUMMARY METRICS
-    # ================================
     st.subheader("📊 Translation Summary")
 
     st.write("Total Segments:", segment_count)
