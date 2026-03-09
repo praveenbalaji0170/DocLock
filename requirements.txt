@@ -1,0 +1,12 @@
+
+streamlit
+pymupdf
+transformers
+sentencepiece
+sentence-transformers
+faiss-cpu
+langdetect
+nltk
+scikit-learn
+python-docx
+numpy
