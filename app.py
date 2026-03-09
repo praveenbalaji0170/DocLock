@@ -1,22 +1,32 @@
-
 import streamlit as st
 import fitz
 import nltk
 import numpy as np
-from langdetect import detect
 from nltk.tokenize import sent_tokenize
 from sklearn.metrics.pairwise import cosine_similarity
 from sentence_transformers import SentenceTransformer
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from docx import Document
 
-nltk.download("punkt")
+# ================================
+# NLTK FIX FOR STREAMLIT CLOUD
+# ================================
+try:
+    nltk.data.find("tokenizers/punkt")
+except LookupError:
+    nltk.download("punkt")
 
-st.title("AI Multilingual Document Translator")
+# ================================
+# STREAMLIT UI
+# ================================
+st.title("🌍 AI Multilingual Document Translator")
 
 uploaded_file = st.file_uploader("Upload PDF", type=["pdf"])
-query = st.text_input("Enter translation request (example: translate to tamil)")
+query = st.text_input("Enter translation request (Example: translate to tamil)")
 
+# ================================
+# LANGUAGE ROUTER
+# ================================
 LANGUAGE_ROUTER = {
 "english":"eng_Latn",
 "french":"fra_Latn",
@@ -31,76 +41,135 @@ LANGUAGE_ROUTER = {
 "thai":"tha_Thai"
 }
 
+# ================================
+# LOAD MODELS (CACHE)
+# ================================
+@st.cache_resource
+def load_models():
+    embed_model = SentenceTransformer("all-MiniLM-L6-v2")
+
+    tokenizer = AutoTokenizer.from_pretrained(
+        "facebook/nllb-200-distilled-600M")
+
+    translator = AutoModelForSeq2SeqLM.from_pretrained(
+        "facebook/nllb-200-distilled-600M")
+
+    return embed_model, tokenizer, translator
+
+# ================================
+# MAIN PROCESS
+# ================================
 if uploaded_file and query:
 
-    target_lang=None
+    target_lang = None
 
     for lang in LANGUAGE_ROUTER:
         if lang in query.lower():
-            target_lang=LANGUAGE_ROUTER[lang]
+            target_lang = LANGUAGE_ROUTER[lang]
 
     if target_lang is None:
-        st.error("Language not detected")
+        st.error("❌ Language not detected")
         st.stop()
 
-    st.write("Target Language:",target_lang)
+    st.success(f"Target Language: {target_lang}")
 
+    embed_model, tokenizer, translator = load_models()
+
+    # save uploaded file
     with open("temp.pdf","wb") as f:
         f.write(uploaded_file.read())
 
-    doc=fitz.open("temp.pdf")
+    doc = fitz.open("temp.pdf")
 
-    embed_model=SentenceTransformer("all-MiniLM-L6-v2")
-
-    tokenizer=AutoTokenizer.from_pretrained("facebook/nllb-200-distilled-600M")
-    translator=AutoModelForSeq2SeqLM.from_pretrained("facebook/nllb-200-distilled-600M")
-
-    qe_scores=[]
-    segment_count=0
-
-    output_doc=Document()
-
-    blocks=[]
+    blocks = []
 
     for page in doc:
         for block in page.get_text("blocks"):
             blocks.append(block[4].strip())
 
+    qe_scores = []
+    segment_count = 0
+
+    output_doc = Document()
+
+    progress = st.progress(0)
+
+    results_container = st.container()
+
+    total_blocks = len(blocks)
+    current_block = 0
+
     for block in blocks:
+
+        current_block += 1
+        progress.progress(current_block / total_blocks)
 
         if not block:
             continue
 
-        sentences=sent_tokenize(block)
+        sentences = sent_tokenize(block)
 
-        translated_block=""
+        translated_block = ""
 
         for sent in sentences:
 
-            segment_count+=1
+            segment_count += 1
 
-            tokenizer.src_lang="eng_Latn"
+            tokenizer.src_lang = "eng_Latn"
 
-            encoded=tokenizer(sent,return_tensors="pt")
+            encoded = tokenizer(sent, return_tensors="pt")
 
-            generated=translator.generate(
+            generated = translator.generate(
                 **encoded,
                 forced_bos_token_id=tokenizer.convert_tokens_to_ids(target_lang)
             )
 
-            translation=tokenizer.decode(generated[0],skip_special_tokens=True)
+            translation = tokenizer.decode(
+                generated[0], skip_special_tokens=True)
 
-            translated_block+=translation+" "
+            # =====================
+            # QE SCORE
+            # =====================
+            emb1 = embed_model.encode([sent])
+            emb2 = embed_model.encode([translation])
+
+            qe = cosine_similarity(emb1, emb2)[0][0]
+
+            qe_scores.append(qe)
+
+            translated_block += translation + " "
+
+            # show translation logs
+            with results_container:
+                st.write("**Segment:**", segment_count)
+                st.write("Source:", sent)
+                st.write("Translation:", translation)
+                st.write("QE Score:", round(qe,3))
+                st.write("---")
 
         output_doc.add_paragraph(translated_block)
 
     output_doc.save("translated_output.docx")
 
-    st.success("Translation Completed")
+    st.success("✅ Translation Completed")
 
+    # ================================
+    # DOWNLOAD BUTTON
+    # ================================
     with open("translated_output.docx","rb") as file:
+
         st.download_button(
-            label="Download Translated Document",
+            label="📥 Download Translated Document",
             data=file,
             file_name="translated_output.docx"
         )
+
+    # ================================
+    # SUMMARY METRICS
+    # ================================
+    st.subheader("📊 Translation Summary")
+
+    st.write("Total Segments:", segment_count)
+
+    if qe_scores:
+        st.write("Average QE Score:", round(np.mean(qe_scores),3))
